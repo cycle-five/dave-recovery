@@ -22,6 +22,7 @@ const LAST_RELOAD_KEY = "DaveRecovery.lastAutoReloadAt";
 const HISTORY_CAP = 50;
 const RELOAD_DELAY_MS = 1500;
 const REJOIN_DELAY_MS = 5000;
+const REJOIN_FALLBACK_MS = 15000;
 const CONFIRM_WINDOW_MS = 30000;
 
 const SITES: readonly string[] = ["commit", "welcome", "proposals"];
@@ -44,6 +45,11 @@ let rtcChecked = false;
 const timers = new Set<ReturnType<typeof setTimeout>>();
 
 function log(msg: string) { console.log(msg); }
+
+/** Presentation must never cancel or skip the recovery step around it. */
+function ui(fn: () => void) {
+    try { fn(); } catch (e) { console.error("[DaveRecovery] presentation failed", e); }
+}
 
 function later(fn: () => void, ms: number) {
     const t = setTimeout(() => {
@@ -74,7 +80,7 @@ function startReload(incident: Incident, reason: EscalationReason) {
     const now = Date.now();
     if (!canAutoReload(readLastReload(), now)) {
         log("[DaveRecovery] reload refused by cooldown");
-        showStage(0, "Repeated DAVE failures — not reloading automatically");
+        ui(() => showStage(0, "Repeated DAVE failures — not reloading automatically"));
         return;
     }
     const record: ReloadRecord = {
@@ -84,8 +90,8 @@ function startReload(incident: Incident, reason: EscalationReason) {
     sessionStorage.setItem(PENDING_KEY, encodeReloadRecord(record));
     sessionStorage.setItem(LAST_RELOAD_KEY, String(now));
     log(`[DaveRecovery] reloading (reason=${reason})`);
-    showStage(1);
     later(() => location.reload(), RELOAD_DELAY_MS);
+    ui(() => showStage(1));
 }
 
 function presentDetected() {
@@ -108,13 +114,13 @@ function handleDecision(d: Decision) {
         return;
     }
     if (!d.isNew) return;
-    presentDetected();
     later(() => {
         const esc = tracker?.onTimeoutCheck();
         if (!esc) return;
         appendHistory(esc);
         startReload(esc, "timeout");
     }, cfg!.restoreTimeoutSeconds() * 1000);
+    ui(presentDetected);
 }
 
 function handleSuccess(site: Site) {
@@ -126,7 +132,7 @@ function handleSuccess(site: Site) {
         id: 0, at: Date.now(), site: rec.site, transitionId: rec.transitionId, path: "reload",
         outcome: "restored", ms, reason: rec.reason, aborts: 1,
     });
-    showStage(2);
+    ui(() => showStage(2));
 }
 
 function confirmTimedOut() {
@@ -137,7 +143,7 @@ function confirmTimedOut() {
         id: 0, at: Date.now(), site: rec.site, transitionId: rec.transitionId, path: "reload",
         outcome: "unconfirmed", ms: null, reason: rec.reason, aborts: 1,
     });
-    showStage(1, "Could not confirm restoration");
+    ui(() => showStage(1, "Could not confirm restoration"));
 }
 
 function onWindowAbort(message: string | undefined, error: unknown) {
@@ -165,7 +171,7 @@ export function startRuntime(config: RuntimeConfig) {
     realGuard = createGuard({
         tracker: t, faults,
         onDecision: safe("onDecision", handleDecision),
-        onRestored: safe("onRestored", (i: Incident) => { appendHistory(i); presentRestored(i); }),
+        onRestored: safe("onRestored", (i: Incident) => { appendHistory(i); ui(() => presentRestored(i)); }),
         onSuccess: safe("onSuccess", handleSuccess),
         log: safe("log", log),
     });
@@ -178,8 +184,9 @@ export function startRuntime(config: RuntimeConfig) {
     if (rec) {
         postReload = rec;
         rejoinRecord = rec;
-        showStage(1);
         later(confirmTimedOut, CONFIRM_WINDOW_MS);
+        later(() => tryRejoin(), REJOIN_FALLBACK_MS);
+        ui(() => showStage(1));
     }
 }
 
@@ -211,17 +218,20 @@ export function patchStatus(): "applied" | "missing" | "module-not-found" {
     return ids.some(id => getFactoryPatchedBy(id)?.has("DaveRecovery")) ? "applied" : "missing";
 }
 
+/** Runs at most once: whichever of CONNECTION_OPEN + 5 s or the 15 s fallback comes first. */
+function tryRejoin() {
+    const rec = rejoinRecord;
+    if (!rec) return;
+    rejoinRecord = null;
+    if (shouldRejoin(rec, SelectedChannelStore.getVoiceChannelId() ?? null)) {
+        log("[DaveRecovery] rejoining voice channel");
+        selectVoiceChannel(rec.voiceChannelId);
+    }
+}
+
 export const flux = {
     CONNECTION_OPEN: safe("CONNECTION_OPEN", () => {
-        const rec = rejoinRecord;
-        if (!rec) return;
-        rejoinRecord = null;
-        later(() => {
-            if (shouldRejoin(rec, SelectedChannelStore.getVoiceChannelId() ?? null)) {
-                log("[DaveRecovery] rejoining voice channel");
-                selectVoiceChannel(rec.voiceChannelId);
-            }
-        }, REJOIN_DELAY_MS);
+        if (rejoinRecord) later(() => tryRejoin(), REJOIN_DELAY_MS);
     }),
     RTC_CONNECTION_STATE: safe("RTC_CONNECTION_STATE", (e: { state: string }) => {
         if (e.state !== "RTC_CONNECTED" || rtcChecked) return;
