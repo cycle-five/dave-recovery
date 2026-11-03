@@ -26,8 +26,15 @@ on_err() {
 }
 trap on_err ERR
 
+uses_corepack=0
+case "$PNPM" in corepack*) uses_corepack=1 ;; esac
+
 step="find node"
-if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
+# Distro nodejs may lack corepack, so fall back to nvm in that case too.
+need_nvm=0
+command -v node >/dev/null 2>&1 || need_nvm=1
+if [ "$uses_corepack" -eq 1 ] && ! command -v corepack >/dev/null 2>&1; then need_nvm=1; fi
+if [ "$need_nvm" -eq 1 ] && [ -s "$HOME/.nvm/nvm.sh" ]; then
   # nvm.sh returns non-zero internally; suspend errexit and the ERR trap.
   set +eEu
   trap - ERR
@@ -40,9 +47,9 @@ fi
 command -v node >/dev/null 2>&1
 
 step="find corepack"
-case "$PNPM" in
-  corepack*) command -v corepack >/dev/null 2>&1 ;;
-esac
+if [ "$uses_corepack" -eq 1 ]; then
+  command -v corepack >/dev/null 2>&1
+fi
 
 if [ -z "$SKIP_PULL" ]; then
   step="git pull"

@@ -121,4 +121,34 @@ else
   else nok "nvm fallback finds node when PATH lacks it"; cat "$TMP/stderr"; fi
 fi
 
+# 8. node on PATH but no corepack (Arch nodejs): nvm fallback must supply corepack.
+# Offline: COREPACK_ENABLE_NETWORK=0 makes `corepack pnpm install` fail fast, so we
+# prove the script got past "find node"/"find corepack" and really ran nvm's corepack
+# (failing at "pnpm install" is the expected, network-free outcome).
+nvm_has_corepack=0
+if [ -s "$HOME/.nvm/nvm.sh" ]; then
+  if env -i HOME="$HOME" PATH="$NONODE" bash -c '. "$HOME/.nvm/nvm.sh"; nvm use --silent default; command -v corepack' >/dev/null 2>&1; then
+    nvm_has_corepack=1
+  fi
+fi
+if [ ! -s "$HOME/.nvm/nvm.sh" ]; then
+  echo "ok - corepack missing from a PATH that has node -> nvm fallback provides corepack # skip (no nvm)"
+elif [ "$nvm_has_corepack" -ne 1 ]; then
+  echo "ok - corepack missing from a PATH that has node -> nvm fallback provides corepack # skip (nvm default lacks corepack)"
+elif [ ! -x /usr/bin/node ]; then
+  echo "ok - corepack missing from a PATH that has node -> nvm fallback provides corepack # skip (no /usr/bin/node)"
+else
+  HASNODE="$TMP/hasnode-bin"; mkdir -p "$HASNODE"
+  for t in "$NONODE"/*; do [ -e "$t" ] && ln -sf "$(readlink -f "$t")" "$HASNODE/$(basename "$t")"; done
+  ln -sf /usr/bin/node "$HASNODE/node"
+  rc=0
+  env -i HOME="$HOME" PATH="$HASNODE" VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" \
+      OUT_ROOT="$OUT" PNPM="corepack pnpm" SKIP_PULL=1 NOTIFY="" COREPACK_ENABLE_NETWORK=0 \
+      bash "$REPO/scripts/rebuild.sh" 2>"$TMP/stderr" || rc=$?
+  if [ "$rc" -ne 0 ] && grep -q "Vencord rebuild failed: pnpm install" "$TMP/stderr" \
+     && ! grep -qE "failed: find (node|corepack)" "$TMP/stderr"; then
+    ok "corepack missing from a PATH that has node -> nvm fallback provides corepack"
+  else nok "corepack missing from a PATH that has node -> nvm fallback provides corepack"; cat "$TMP/stderr"; fi
+fi
+
 [ "$fails" -eq 0 ]
