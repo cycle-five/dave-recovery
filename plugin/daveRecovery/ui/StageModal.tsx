@@ -1,5 +1,5 @@
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, React } from "@webpack/common";
+import { closeModal, Modal, openModal, React } from "@webpack/common";
 
 export const STAGES = ["DAVE Decryption Discrepancy Detected", "Remediating…", "Restored"] as const;
 
@@ -28,9 +28,17 @@ export function showStage(stage: 0 | 1 | 2, note: string | null = null) {
     if (modalKey === null) {
         modalKey = openModal(props => (
             <StageModal props={props} onClose={() => { modalKey = null; props.onClose(); }} />
-        ));
+        ), { onCloseCallback: () => { modalKey = null; } });
     }
     emit();
+}
+
+/** Close the modal if it is open (nothing to recover, so nothing to show). */
+export function closeStage() {
+    if (modalKey === null) return;
+    const key = modalKey;
+    modalKey = null;
+    closeModal(key);
 }
 
 export function StageModal({ props, onClose }: { props: RenderModalProps; onClose(): void; }) {

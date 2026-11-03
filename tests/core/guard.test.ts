@@ -83,3 +83,17 @@ test("armed reload fault forces reload", () => {
     assert.equal(g.decisions[0].path, "reload");
     assert.equal(g.decisions[0].reason, "forced");
 });
+test("detected line is logged before onDecision runs", () => {
+    t = 1000;
+    const order: string[] = [];
+    const guard = createGuard({
+        tracker: new IncidentTracker({ restoreTimeoutMs: 15000, inPlaceLimit: 3, now }),
+        faults: new FaultInjector(now),
+        onDecision: d => order.push(`decision:${d.path}`),
+        onRestored: () => {},
+        onSuccess: () => {},
+        log: m => order.push(m),
+    });
+    guard("commit", 1, "x", abort);
+    assert.deepEqual(order, ["[DaveRecovery] detected commit transition=1 path=in-place", "decision:in-place"]);
+});

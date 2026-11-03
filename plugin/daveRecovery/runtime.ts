@@ -1,7 +1,7 @@
 import * as DataStore from "@api/DataStore";
 import { showNotification } from "@api/Notifications";
-import { findByPropsLazy, search } from "@webpack";
-import { getFactoryPatchedBy } from "@webpack/patcher";
+import { findByPropsLazy } from "@webpack";
+import { patches } from "@webpack/patcher";
 import { SelectedChannelStore } from "@webpack/common";
 
 import { isLibdaveAbortEvent } from "./core/classify.ts";
@@ -13,7 +13,7 @@ import { canAutoReload, decodeReloadRecord, encodeReloadRecord, shouldRejoin } f
 import type { ReloadRecord } from "./core/reload.ts";
 import type { Decision, EscalationReason, Incident, Path, Site } from "./core/types.ts";
 import { HISTORY_KEY } from "./ui/HistoryList.tsx";
-import { showStage } from "./ui/StageModal.tsx";
+import { closeStage, showStage } from "./ui/StageModal.tsx";
 
 const { selectVoiceChannel } = findByPropsLazy("selectVoiceChannel", "selectChannel");
 
@@ -42,6 +42,10 @@ let realGuard: GuardFn | null = null;
 let postReload: ReloadRecord | null = null;
 let rejoinRecord: ReloadRecord | null = null;
 let rtcChecked = false;
+let restoreTimeoutMs = 15000;
+let reloadScheduled = false;
+/** Set by the patched module's top-level code; survives plugin stop/start since the module is evaluated once. */
+let patchMarked = false;
 const timers = new Set<ReturnType<typeof setTimeout>>();
 
 function log(msg: string) { console.log(msg); }
@@ -76,21 +80,50 @@ function readLastReload(): number | null {
     return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function skipReload(incident: Incident, reason: EscalationReason) {
+    log(`[DaveRecovery] reload skipped: not in a voice channel (reason=${reason})`);
+    appendHistory({ ...incident, path: "reload", outcome: "unconfirmed", reason });
+    ui(closeStage);
+}
+
 function startReload(incident: Incident, reason: EscalationReason) {
+    log(`[DaveRecovery] escalating: ${reason}`);
+    if (reloadScheduled) {
+        log(`[DaveRecovery] reload already scheduled (reason=${reason})`);
+        return;
+    }
+    if (SelectedChannelStore.getVoiceChannelId() == null) {
+        skipReload(incident, reason);
+        return;
+    }
     const now = Date.now();
     if (!canAutoReload(readLastReload(), now)) {
-        log("[DaveRecovery] reload refused by cooldown");
+        log("[DaveRecovery] reload refused: cooldown");
+        appendHistory(incident);
         ui(() => showStage(0, "Repeated DAVE failures — not reloading automatically"));
         return;
     }
-    const record: ReloadRecord = {
-        v: 1, site: incident.site, transitionId: incident.transitionId, reason,
-        voiceChannelId: SelectedChannelStore.getVoiceChannelId() ?? null, startedAt: now,
-    };
-    sessionStorage.setItem(PENDING_KEY, encodeReloadRecord(record));
+    appendHistory(incident);
+    const prevLast = sessionStorage.getItem(LAST_RELOAD_KEY);
     sessionStorage.setItem(LAST_RELOAD_KEY, String(now));
+    reloadScheduled = true;
     log(`[DaveRecovery] reloading (reason=${reason})`);
-    later(() => location.reload(), RELOAD_DELAY_MS);
+    later(() => {
+        const voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
+        if (voiceChannelId === null) {
+            reloadScheduled = false;
+            if (prevLast === null) sessionStorage.removeItem(LAST_RELOAD_KEY);
+            else sessionStorage.setItem(LAST_RELOAD_KEY, prevLast);
+            skipReload(incident, reason);
+            return;
+        }
+        const record: ReloadRecord = {
+            v: 1, site: incident.site, transitionId: incident.transitionId, reason,
+            voiceChannelId, startedAt: Date.now(),
+        };
+        sessionStorage.setItem(PENDING_KEY, encodeReloadRecord(record));
+        location.reload();
+    }, RELOAD_DELAY_MS);
     ui(() => showStage(1));
 }
 
@@ -109,17 +142,16 @@ function presentRestored(i: Incident) {
 
 function handleDecision(d: Decision) {
     if (d.path === "reload") {
-        appendHistory(d.incident);
         startReload(d.incident, d.reason ?? "forced");
         return;
     }
     if (!d.isNew) return;
+    log(`[DaveRecovery] remediating via in-place (site=${d.incident.site} transition=${d.incident.transitionId ?? "-"})`);
     later(() => {
         const esc = tracker?.onTimeoutCheck();
         if (!esc) return;
-        appendHistory(esc);
         startReload(esc, "timeout");
-    }, cfg!.restoreTimeoutSeconds() * 1000);
+    }, restoreTimeoutMs);
     ui(presentDetected);
 }
 
@@ -128,6 +160,7 @@ function handleSuccess(site: Site) {
     if (!rec || (site !== "welcome" && site !== "commit")) return;
     postReload = null;
     const ms = Date.now() - rec.startedAt;
+    log(`[DaveRecovery] restored after reload in ${ms}ms`);
     appendHistory({
         id: 0, at: Date.now(), site: rec.site, transitionId: rec.transitionId, path: "reload",
         outcome: "restored", ms, reason: rec.reason, aborts: 1,
@@ -139,6 +172,7 @@ function confirmTimedOut() {
     const rec = postReload;
     if (!rec) return;
     postReload = null;
+    log(`[DaveRecovery] unconfirmed after reload (${CONFIRM_WINDOW_MS}ms)`);
     appendHistory({
         id: 0, at: Date.now(), site: rec.site, transitionId: rec.transitionId, path: "reload",
         outcome: "unconfirmed", ms: null, reason: rec.reason, aborts: 1,
@@ -161,9 +195,11 @@ const rejectionListener = safe("rejection listener", (e: PromiseRejectionEvent) 
 
 export function startRuntime(config: RuntimeConfig) {
     cfg = config;
+    restoreTimeoutMs = config.restoreTimeoutSeconds() * 1000;
+    const inPlaceLimit = config.inPlaceLimit();
     const t = new IncidentTracker({
-        restoreTimeoutMs: config.restoreTimeoutSeconds() * 1000,
-        inPlaceLimit: config.inPlaceLimit(),
+        restoreTimeoutMs,
+        inPlaceLimit,
         now: Date.now,
     });
     tracker = t;
@@ -171,7 +207,9 @@ export function startRuntime(config: RuntimeConfig) {
     realGuard = createGuard({
         tracker: t, faults,
         onDecision: safe("onDecision", handleDecision),
-        onRestored: safe("onRestored", (i: Incident) => { appendHistory(i); ui(() => presentRestored(i)); }),
+        onRestored: safe("onRestored", (i: Incident) => {
+            log(`[DaveRecovery] restored in ${i.ms ?? 0}ms (in-place)`);
+            appendHistory(i); ui(() => presentRestored(i)); }),
         onSuccess: safe("onSuccess", handleSuccess),
         log: safe("log", log),
     });
@@ -196,7 +234,7 @@ export function stopRuntime() {
     for (const t of timers) clearTimeout(t);
     timers.clear();
     cfg = null; tracker = null; faults = null; realGuard = null;
-    postReload = null; rejoinRecord = null; rtcChecked = false;
+    postReload = null; rejoinRecord = null; rtcChecked = false; reloadScheduled = false;
 }
 
 export function guard<R>(site: Site, transitionId: number | null, input: unknown, call: (input: unknown) => R): R {
@@ -212,10 +250,18 @@ export function armFault(site: Site, opts?: { path?: Path }) {
     log(`[DaveRecovery] fault armed for next ${site} (path=${opts?.path ?? "in-place"})`);
 }
 
+/** Called from the patched module's top level, so reaching it proves all three guards were applied. */
+export function markPatched(): void {
+    if (patchMarked) return;
+    patchMarked = true;
+    console.log("[DaveRecovery] patches applied (module evaluated)");
+}
+
 export function patchStatus(): "applied" | "missing" | "module-not-found" {
-    const ids = Object.keys(search(DAVE_FIND));
-    if (ids.length === 0) return "module-not-found";
-    return ids.some(id => getFactoryPatchedBy(id)?.has("DaveRecovery")) ? "applied" : "missing";
+    if (patchMarked) return "applied";
+    // Vencord drops a patch from the list once its find matched a module.
+    if (patches.some(p => p.plugin === "DaveRecovery")) return "module-not-found";
+    return "missing";
 }
 
 /** Runs at most once: whichever of CONNECTION_OPEN + 5 s or the 15 s fallback comes first. */

@@ -23,8 +23,8 @@ export function createGuard(deps: GuardDeps) {
         } catch (err) {
             if (!isLibdaveAbort(err)) throw err;
             const d = deps.tracker.onAbort(site, transitionId, arm?.path === "reload" ? "reload" : undefined);
-            deps.onDecision(d);
             deps.log(`[DaveRecovery] detected ${site} transition=${transitionId ?? "-"} path=${d.path}`);
+            deps.onDecision(d);
             return failureValueFor(site) as R;
         }
         if (isSuccessResult(site, result)) {
