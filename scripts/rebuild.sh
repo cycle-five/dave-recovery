@@ -26,15 +26,23 @@ on_err() {
 }
 trap on_err ERR
 
-step="locate node"
+step="find node"
 if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
-  set +u
+  # nvm.sh returns non-zero internally; suspend errexit and the ERR trap.
+  set +eEu
+  trap - ERR
   # shellcheck disable=SC1091
   . "$HOME/.nvm/nvm.sh"
   nvm use --silent default
-  set -u
+  set -eEu
+  trap on_err ERR
 fi
 command -v node >/dev/null 2>&1
+
+step="find corepack"
+case "$PNPM" in
+  corepack*) command -v corepack >/dev/null 2>&1 ;;
+esac
 
 if [ -z "$SKIP_PULL" ]; then
   step="git pull"
@@ -45,12 +53,14 @@ step="copy plugin"
 mkdir -p "$VENCORD_SRC/src/userplugins/daveRecovery"
 rsync -a --delete "$PLUGIN_SRC/" "$VENCORD_SRC/src/userplugins/daveRecovery/"
 
+step="enter vencord dir"
 cd "$VENCORD_SRC"
 
 step="pnpm install"
 $PNPM install --frozen-lockfile
 
 # Stale output must never satisfy the verification below.
+step="clear stale dist"
 rm -f dist/vencordDesktop*
 
 step="pnpm build"
@@ -88,14 +98,17 @@ step="swap current"
 ln -sfn "$dest" "$OUT_ROOT/current.tmp"
 mv -T "$OUT_ROOT/current.tmp" "$OUT_ROOT/current"
 
-step="prune old builds"
+# The swap is done: from here on everything is best-effort and exit is 0.
+trap - ERR
+set +e
+echo "Vencord rebuild ok: $dest"
 shopt -s nullglob
 all=("$builds"/*/)   # glob order is lexical, oldest first
-target="$(readlink "$OUT_ROOT/current")"
+target="$(readlink "$OUT_ROOT/current")" || target="$dest"
 excess=$(( ${#all[@]} - KEEP ))
 for ((i = 0; i < excess; i++)); do
   d="${all[$i]%/}"
-  [ "$d" = "$target" ] || rm -rf "$d"
+  [ "$d" = "$target" ] && continue
+  rm -rf "$d" || echo "[rebuild] warn: could not prune $d" >&2
 done
-
-echo "Vencord rebuild ok: $dest"
+exit 0

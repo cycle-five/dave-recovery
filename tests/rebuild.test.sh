@@ -88,4 +88,37 @@ if [ "${#dirs[@]}" -eq 3 ] && [ "$found" -eq 1 ]; then
   ok "prune: exactly 3 builds remain and current is among them"
 else nok "prune: ${#dirs[@]} builds remain, current found=$found"; fi
 
+
+# 6. prune failure after a successful swap is non-fatal (undeletable old dir)
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ok - prune failure after a successful swap still exits 0 # skip (root)"
+else
+  mkdir -p "$OUT/builds/20200101T000000Z-aaaaaaa/sub"
+  echo x > "$OUT/builds/20200101T000000Z-aaaaaaa/sub/f"
+  chmod 555 "$OUT/builds/20200101T000000Z-aaaaaaa/sub"
+  before="$(cur)"
+  if run && [ "$(cur)" != "$before" ] && [ -d "$OUT/builds/20200101T000000Z-aaaaaaa" ] \
+     && grep -q "could not prune" "$TMP/stderr"; then
+    ok "prune failure after a successful swap still exits 0 and current points at the new build"
+  else nok "prune failure after a successful swap still exits 0 and current points at the new build"; fi
+  chmod -R u+w "$OUT/builds/20200101T000000Z-aaaaaaa"
+fi
+
+# 7. nvm fallback: node absent from PATH, real ~/.nvm/nvm.sh must supply it
+if [ ! -s "$HOME/.nvm/nvm.sh" ]; then
+  echo "ok - nvm fallback finds node # skip (no nvm)"
+else
+  # PATH holding only the tools the script needs, deliberately without node.
+  NONODE="$TMP/nonode-bin"; mkdir -p "$NONODE"
+  for t in bash env git rsync mkdir cp rm ln mv date sleep readlink grep dirname cat uname sed tr tail head ls sort awk wc find xargs basename cut tac printf test expr; do
+    p="$(command -v "$t" 2>/dev/null)" && ln -sf "$p" "$NONODE/$t"
+  done
+  before="$(cur)"
+  if env -i HOME="$HOME" PATH="$NONODE" VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" \
+       OUT_ROOT="$OUT" PNPM="$TMP/pnpm-stub" SKIP_PULL=1 NOTIFY="" \
+       bash "$REPO/scripts/rebuild.sh" 2>"$TMP/stderr" && [ "$(cur)" != "$before" ]; then
+    ok "nvm fallback finds node when PATH lacks it"
+  else nok "nvm fallback finds node when PATH lacks it"; cat "$TMP/stderr"; fi
+fi
+
 [ "$fails" -eq 0 ]
