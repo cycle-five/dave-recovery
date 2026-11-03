@@ -1,0 +1,6 @@
+[Unit]
+Description=Rebuild Vencord with the DaveRecovery plugin
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/dave-recovery/scripts/rebuild.sh

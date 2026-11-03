@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Self-contained tests for scripts/rebuild.sh: temp dirs, fake git repo, stub pnpm.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$HERE")"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+fails=0
+ok() { echo "ok - $1"; }
+nok() { echo "not ok - $1"; fails=$((fails + 1)); }
+
+# Stub pnpm: `build` writes the four dist files; env flags force failures.
+cat > "$TMP/pnpm-stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  install) exit 0 ;;
+  build)
+    [ "${STUB_FAIL:-}" = build ] && { echo "stub: build failed" >&2; exit 1; }
+    mkdir -p dist
+    body="renderer"
+    [ "${STUB_NO_PLUGIN:-}" = 1 ] || body="renderer DaveRecovery"
+    echo main > dist/vencordDesktopMain.js
+    echo preload > dist/vencordDesktopPreload.js
+    echo "$body" > dist/vencordDesktopRenderer.js
+    echo css > dist/vencordDesktopRenderer.css
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$TMP/pnpm-stub"
+
+PLUGIN="$TMP/plugin/daveRecovery"
+mkdir -p "$PLUGIN"
+echo "export default {}" > "$PLUGIN/index.tsx"
+echo "x" > "$PLUGIN/extra.ts"
+
+SRC="$TMP/vencord"
+mkdir -p "$SRC"
+git -C "$SRC" init -q
+git -C "$SRC" -c commit.gpgsign=false -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+SHA="$(git -C "$SRC" rev-parse --short HEAD)"
+
+OUT="$TMP/out"
+
+run() { # extra env assignments as args
+  env VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" OUT_ROOT="$OUT" PNPM="$TMP/pnpm-stub" \
+      SKIP_PULL=1 NOTIFY="" "$@" bash "$REPO/scripts/rebuild.sh" 2>"$TMP/stderr"
+}
+
+cur() { readlink "$OUT/current" 2>/dev/null || echo none; }
+
+# 1. success
+if run && t="$(cur)" && [[ "$t" == "$OUT"/builds/*-"$SHA" ]] \
+   && [ -f "$t/vencordDesktopMain.js" ] && [ -f "$t/vencordDesktopPreload.js" ] \
+   && [ -f "$t/vencordDesktopRenderer.js" ] && [ -f "$t/vencordDesktopRenderer.css" ]; then
+  ok "success: current points at builds/*-$SHA with all four files"
+else nok "success: current points at builds/*-$SHA with all four files"; fi
+good="$(cur)"
+
+# 2. build fails
+if ! run STUB_FAIL=build && [ "$(cur)" = "$good" ] && grep -q "Vencord rebuild failed: pnpm build" "$TMP/stderr"; then
+  ok "build failure: non-zero exit, current unchanged, reason on stderr"
+else nok "build failure: non-zero exit, current unchanged, reason on stderr"; fi
+
+# 3. plugin missing from bundle
+if ! run STUB_NO_PLUGIN=1 && [ "$(cur)" = "$good" ]; then
+  ok "plugin absent from renderer: non-zero exit, current unchanged"
+else nok "plugin absent from renderer: non-zero exit, current unchanged"; fi
+
+# 5. plugin copied in, deletions propagate (before the prune case)
+rm "$PLUGIN/extra.ts"
+if run && [ -f "$SRC/src/userplugins/daveRecovery/index.tsx" ] \
+   && [ ! -e "$SRC/src/userplugins/daveRecovery/extra.ts" ]; then
+  ok "plugin copied into userplugins and deletions propagate"
+else nok "plugin copied into userplugins and deletions propagate"; fi
+
+# 4. keep newest 3 (script waits for a fresh second rather than colliding)
+for _ in 1 2 3 4 5; do run || true; done
+shopt -s nullglob
+dirs=("$OUT"/builds/*/)
+t="$(cur)"
+found=0
+for d in "${dirs[@]}"; do [ "${d%/}" = "$t" ] && found=1; done
+if [ "${#dirs[@]}" -eq 3 ] && [ "$found" -eq 1 ]; then
+  ok "prune: exactly 3 builds remain and current is among them"
+else nok "prune: ${#dirs[@]} builds remain, current found=$found"; fi
+
+[ "$fails" -eq 0 ]
