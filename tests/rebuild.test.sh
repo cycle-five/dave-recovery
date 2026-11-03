@@ -45,40 +45,81 @@ SHA="$(git -C "$SRC" rev-parse --short HEAD)"
 
 OUT="$TMP/out"
 
+n=0
+bump() { n=$((n + 1)); echo "$n" > "$PLUGIN/ver"; }  # new plugin content => new build (else "up to date")
+
 run() { # extra env assignments as args
   env VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" OUT_ROOT="$OUT" PNPM="$TMP/pnpm-stub" \
-      SKIP_PULL=1 NOTIFY="" "$@" bash "$REPO/scripts/rebuild.sh" 2>"$TMP/stderr"
+      SKIP_PULL=1 NOTIFY="" "$@" bash "$REPO/scripts/rebuild.sh" >"$TMP/stdout" 2>"$TMP/stderr"
 }
 
 cur() { readlink "$OUT/current" 2>/dev/null || echo none; }
 
 # 1. success
-if run && t="$(cur)" && [[ "$t" == "$OUT"/builds/*-"$SHA" ]] \
+bump
+if run && t="$(cur)" && [[ "$t" == "$OUT"/builds/*-"$SHA"-??????? ]] \
    && [ -f "$t/vencordDesktopMain.js" ] && [ -f "$t/vencordDesktopPreload.js" ] \
    && [ -f "$t/vencordDesktopRenderer.js" ] && [ -f "$t/vencordDesktopRenderer.css" ]; then
-  ok "success: current points at builds/*-$SHA with all four files"
-else nok "success: current points at builds/*-$SHA with all four files"; fi
+  ok "success: current points at builds/<stamp>-$SHA-<hash> with all four files"
+else nok "success: current points at builds/<stamp>-$SHA-<hash> with all four files"; fi
+good="$(cur)"
+
+# 1b. second run with nothing changed builds nothing
+nb="$(ls "$OUT/builds" | wc -l)"
+if run && [ "$(cur)" = "$good" ] && [ "$(ls "$OUT/builds" | wc -l)" -eq "$nb" ] \
+   && grep -q "up to date" "$TMP/stdout"; then
+  ok "up to date: second run with no changes exits 0 and creates no new build dir"
+else nok "up to date: second run with no changes exits 0 and creates no new build dir"; fi
+
+# 1c. the build uses the committed ref, not the working tree
+PR="$TMP/pluginrepo"
+mkdir -p "$PR/plugin/daveRecovery"
+git -C "$PR" init -q -b master
+echo "export const v = 'A'" > "$PR/plugin/daveRecovery/index.tsx"
+git -C "$PR" add -A
+git -C "$PR" -c commit.gpgsign=false -c user.name=t -c user.email=t@t commit -q -m a
+TREE="$(git -C "$PR" rev-parse --short master:plugin/daveRecovery)"
+echo "export const v = 'B'" > "$PR/plugin/daveRecovery/index.tsx"   # uncommitted
+if run PLUGIN_SRC= REPO="$PR" PLUGIN_REF=master && t="$(cur)" && [[ "$t" == *-"$SHA"-"$TREE" ]] \
+   && grep -q "'A'" "$SRC/src/userplugins/daveRecovery/index.tsx" \
+   && ! grep -q "'B'" "$SRC/src/userplugins/daveRecovery/index.tsx"; then
+  ok "builds from the committed ref, not the working tree"
+else nok "builds from the committed ref, not the working tree"; cat "$TMP/stderr"; fi
+
+# 1d. a concurrent run while the lock is held exits 0 without building
+bump
+before="$(cur)"; nb="$(ls "$OUT/builds" | wc -l)"
+exec 8>"$OUT/.rebuild.lock"
+flock -n 8
+if run && [ "$(cur)" = "$before" ] && [ "$(ls "$OUT/builds" | wc -l)" -eq "$nb" ] \
+   && grep -q "holds the lock" "$TMP/stdout"; then
+  ok "lock held: concurrent run exits 0 without building"
+else nok "lock held: concurrent run exits 0 without building"; fi
+exec 8>&-
 good="$(cur)"
 
 # 2. build fails
+bump
 if ! run STUB_FAIL=build && [ "$(cur)" = "$good" ] && grep -q "Vencord rebuild failed: pnpm build" "$TMP/stderr"; then
   ok "build failure: non-zero exit, current unchanged, reason on stderr"
 else nok "build failure: non-zero exit, current unchanged, reason on stderr"; fi
 
 # 3. plugin missing from bundle
+bump
 if ! run STUB_NO_PLUGIN=1 && [ "$(cur)" = "$good" ]; then
   ok "plugin absent from renderer: non-zero exit, current unchanged"
 else nok "plugin absent from renderer: non-zero exit, current unchanged"; fi
 
 # 5. plugin copied in, deletions propagate (before the prune case)
 rm "$PLUGIN/extra.ts"
+bump
 if run && [ -f "$SRC/src/userplugins/daveRecovery/index.tsx" ] \
    && [ ! -e "$SRC/src/userplugins/daveRecovery/extra.ts" ]; then
   ok "plugin copied into userplugins and deletions propagate"
 else nok "plugin copied into userplugins and deletions propagate"; fi
 
 # 4. keep newest 3 (script waits for a fresh second rather than colliding)
-for _ in 1 2 3 4 5; do run || true; done
+for _ in 1 2 3 4 5; do bump; run || true; done
 shopt -s nullglob
 dirs=("$OUT"/builds/*/)
 t="$(cur)"
@@ -96,6 +137,7 @@ else
   mkdir -p "$OUT/builds/20200101T000000Z-aaaaaaa/sub"
   echo x > "$OUT/builds/20200101T000000Z-aaaaaaa/sub/f"
   chmod 555 "$OUT/builds/20200101T000000Z-aaaaaaa/sub"
+  bump
   before="$(cur)"
   if run && [ "$(cur)" != "$before" ] && [ -d "$OUT/builds/20200101T000000Z-aaaaaaa" ] \
      && grep -q "could not prune" "$TMP/stderr"; then
@@ -110,9 +152,10 @@ if [ ! -s "$HOME/.nvm/nvm.sh" ]; then
 else
   # PATH holding only the tools the script needs, deliberately without node.
   NONODE="$TMP/nonode-bin"; mkdir -p "$NONODE"
-  for t in bash env git rsync mkdir cp rm ln mv date sleep readlink grep dirname cat uname sed tr tail head ls sort awk wc find xargs basename cut tac printf test expr; do
+  for t in bash env git rsync mkdir cp rm ln mv date sleep readlink grep dirname cat uname sed tr tail head ls sort awk wc find xargs basename cut tac printf test expr flock tar sha1sum mktemp; do
     p="$(command -v "$t" 2>/dev/null)" && ln -sf "$p" "$NONODE/$t"
   done
+  bump
   before="$(cur)"
   if env -i HOME="$HOME" PATH="$NONODE" VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" \
        OUT_ROOT="$OUT" PNPM="$TMP/pnpm-stub" SKIP_PULL=1 NOTIFY="" \
@@ -142,6 +185,7 @@ else
   for t in "$NONODE"/*; do [ -e "$t" ] && ln -sf "$(readlink -f "$t")" "$HASNODE/$(basename "$t")"; done
   ln -sf /usr/bin/node "$HASNODE/node"
   rc=0
+  bump
   env -i HOME="$HOME" PATH="$HASNODE" VENCORD_SRC="$SRC" PLUGIN_SRC="$PLUGIN" \
       OUT_ROOT="$OUT" PNPM="corepack pnpm" SKIP_PULL=1 NOTIFY="" COREPACK_ENABLE_NETWORK=0 \
       bash "$REPO/scripts/rebuild.sh" 2>"$TMP/stderr" || rc=$?
