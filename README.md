@@ -5,6 +5,8 @@ libdave (DAVE E2EE) WASM aborts without restarting Vesktop. It is built into a
 local Vencord checkout nightly and loaded by Vesktop from a symlink.
 Design: [docs/superpowers/specs/2026-11-03-dave-recovery-design.md](docs/superpowers/specs/2026-11-03-dave-recovery-design.md).
 
+**Video explainer (3 min):** [what the bug looks like, why it happens, and how the plugin recovers](https://youtu.be/cqNqNtdA_Fg). Its source is in [`video/`](video/).
+
 ## Status
 
 Version 0.1.0. Built for one machine (Linux, Vesktop) and published as-is.
