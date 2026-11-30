@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DaveRecovery explainer</title>
+<style>
+  html, body { margin: 0; background: #16283C; overflow: hidden; }
+  svg { display: block; width: 1920px; height: 1080px; }
+  text { font-family: "Fira Sans", sans-serif; }
+  .display { font-family: "Fira Sans Condensed", "Fira Sans", sans-serif; font-weight: 700; }
+  .mono { font-family: "JetBrains Mono", monospace; }
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 1920 1080" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+"use strict";
+// Every frame is a pure function of time: render(t) sets all attributes from t, so a
+// frame grabber can step through it deterministically. Open with #play to preview.
+const C = { bg: "#16283C", panel: "#20384F", line: "#3A5672", text: "#F4EFE4", dim: "#9FB1C4",
+            live: "#5EC4B6", frozen: "#6B7A8C", fault: "#F0607A", key: "#F3C969" };
+const NS = "http://www.w3.org/2000/svg";
+const stage = document.getElementById("stage");
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  (parent || stage).appendChild(e);
+  return e;
+}
+function txt(parent, x, y, s, o = {}) {
+  const e = el("text", { x, y, "font-size": o.size || 34, "font-weight": o.weight || 400,
+    "text-anchor": o.anchor || "start", fill: o.fill || C.text }, parent);
+  if (o.cls) e.setAttribute("class", o.cls);
+  e.textContent = s;
+  return e;
+}
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const ease = p => p * p * (3 - 2 * p);
+const ramp = (t, at, dur = 0.5) => ease(clamp((t - at) / dur));
+const span = (t, a, b, f = 0.4) => Math.min(ramp(t, a, f), 1 - ramp(t, b - f, f)); // visible from a to b
+const op = (e, v) => e.setAttribute("opacity", v.toFixed(3));
+const lerp = (a, b, p) => a + (b - a) * p;
+
+function headline(g, s) { return txt(g, 120, 150, s, { size: 76, cls: "display" }); }
+// One line of supporting copy at a time, each visible for its own window.
+function sublines(g, y, items) {
+  const els = items.map(it => txt(g, 120, y, it.s, { size: 40, fill: it.fill || C.dim }));
+  return t => els.forEach((e, i) => op(e, span(t, items[i].a, items[i].b)));
+}
+
+// A participant tile: a figure and five audio bars that move while the stream is live.
+function tile(g, x, y, w, h, label, seed) {
+  const grp = el("g", {}, g);
+  const box = el("rect", { x, y, width: w, height: h, rx: 18, fill: C.panel, stroke: C.line, "stroke-width": 2 }, grp);
+  const cx = x + w * 0.3, cy = y + h * 0.42;
+  const head = el("circle", { cx, cy: cy - 30, r: 34 }, grp);
+  const body = el("path", { d: `M ${cx - 70} ${cy + 90} q 0 -70 70 -70 q 70 0 70 70 z` }, grp);
+  const bars = [];
+  for (let i = 0; i < 5; i++) bars.push(el("rect", { x: x + w * 0.58 + i * 34, width: 20, rx: 6 }, grp));
+  const name = txt(grp, x + 24, y + h - 22, label, { size: 28, fill: C.dim });
+  const tag = txt(grp, x + w - 24, y + h - 22, "", { size: 28, anchor: "end", fill: C.fault, weight: 600 });
+  return (t, st) => {
+    const tt = st.frozenAt != null ? Math.min(t, st.frozenAt) : t;
+    const frozen = st.frozenAt != null && t >= st.frozenAt && !(st.thawAt != null && t >= st.thawAt);
+    const live = st.thawAt != null && t >= st.thawAt ? t - (st.thawAt - st.frozenAt) : tt;
+    const col = frozen ? C.frozen : C.live;
+    head.setAttribute("fill", col); body.setAttribute("fill", col);
+    bars.forEach((b, i) => {
+      const hgt = 26 + 110 * Math.abs(Math.sin(live * (2.1 + i * 0.63 + seed * 0.37) + seed * 1.7 + i));
+      b.setAttribute("height", hgt.toFixed(1));
+      b.setAttribute("y", (y + h * 0.5 - hgt / 2).toFixed(1));
+      b.setAttribute("fill", col);
+    });
+    box.setAttribute("stroke", frozen ? C.fault : C.line);
+    tag.textContent = st.goneAt != null && t >= st.goneAt ? "left the call" : frozen ? "frozen" : "";
+    tag.setAttribute("fill", st.goneAt != null && t >= st.goneAt ? C.dim : C.fault);
+    op(grp, st.goneAt != null ? lerp(1, 0.22, ramp(t, st.goneAt, 0.6)) : 1);
+    if (st.goneAt != null && t >= st.goneAt) { head.setAttribute("fill", C.frozen); body.setAttribute("fill", C.frozen); bars.forEach(b => b.setAttribute("fill", C.frozen)); }
+  };
+}
+const NAMES = ["you", "Ana", "Ben", "Cleo", "Dev", "Eli"];
+function grid(g, y0) {
+  return NAMES.map((n, i) => tile(g, 140 + (i % 3) * 560, y0 + Math.floor(i / 3) * 340, 520, 300, n, i + 1));
+}
+
+// The message path shared by the "bug" and "fix" scenes.
+function flow(g) {
+  const o = {};
+  const box = (x, y, w, h, title, sub) => {
+    const r = el("rect", { x, y, width: w, height: h, rx: 16, fill: C.panel, stroke: C.line, "stroke-width": 3 }, g);
+    txt(g, x + 28, y + 52, title, { size: 34, weight: 600 });
+    if (sub) txt(g, x + 28, y + 94, sub, { size: 26, fill: C.dim });
+    return r;
+  };
+  o.server = box(120, 330, 330, 200, "Voice server");
+  o.app = box(560, 330, 360, 200, "Discord web app");
+  o.dave = box(1040, 330, 760, 200, "Encryption module", "libdave, built as WebAssembly");
+  o.mls = el("rect", { x: 1440, y: 420, width: 330, height: 86, rx: 12, fill: C.bg, stroke: C.line, "stroke-width": 3 }, g);
+  txt(g, 1605, 474, "MLS library", { size: 30, anchor: "middle" });
+  el("path", { d: "M 450 460 H 560 M 920 460 H 1040", stroke: C.line, "stroke-width": 4, fill: "none" }, g);
+  o.packet = el("g", {}, g);
+  el("rect", { x: -70, y: -24, width: 140, height: 48, rx: 24, fill: C.key }, o.packet);
+  txt(o.packet, 0, 10, "commit", { size: 28, anchor: "middle", fill: C.bg, weight: 600 });
+  o.burst = el("g", {}, g);
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5;
+    el("line", { x1: 1605 + Math.cos(a) * 60, y1: 463 + Math.sin(a) * 34, x2: 1605 + Math.cos(a) * 190, y2: 463 + Math.sin(a) * 96,
+      stroke: C.fault, "stroke-width": 6, "stroke-linecap": "round" }, o.burst);
+  }
+  o.back = el("path", { d: "M 740 530 V 640 H 285 V 548", fill: "none", "stroke-width": 5, "stroke-linejoin": "round" }, g);
+  o.backHead = el("path", { d: "M 285 532 l -14 24 h 28 z" }, g);
+  o.backLabel = txt(g, 512, 690, "“that commit failed, let me back in”", { size: 30, anchor: "middle" });
+  o.backState = txt(g, 512, 732, "", { size: 30, anchor: "middle", weight: 600 });
+  o.movePacket = (t, p0, pd, b0, b1) => {
+    const p = ramp(t, p0, pd);
+    o.packet.setAttribute("transform", `translate(${lerp(285, 1300, p)}, 460)`);
+    op(o.packet, Math.min(ramp(t, p0 - 0.4, 0.4), 1 - ramp(t, b0 - 0.2, 0.3)));
+    op(o.burst, span(t, b0, b1, 0.25));
+    o.mls.setAttribute("stroke", t >= b0 ? C.fault : C.line);
+  };
+  return o;
+}
+
+const scenes = [];
+
+// 1. Title
+scenes.push({ dur: 8.3, build(g) {
+  const a = txt(g, 120, 400, "Someone leaves the call.", { size: 150, cls: "display" });
+  const b = txt(g, 120, 570, "Everyone freezes.", { size: 150, cls: "display" });
+  const c = txt(g, 120, 690, "A Discord voice bug, and a plugin that recovers from it.", { size: 46, fill: C.dim });
+  const strips = [];
+  for (let i = 0; i < 44; i++) strips.push(el("rect", { x: 120 + i * 38.5, width: 22, rx: 7 }, g));
+  return t => {
+    op(a, ramp(t, 0.5)); op(b, ramp(t, 5.4)); op(c, ramp(t, 6.3));
+    strips.forEach((s, i) => {
+      const mine = i < 7, tt = mine ? t : Math.min(t, 5.6);
+      const h = 22 + 120 * Math.abs(Math.sin(tt * (2 + (i % 7) * 0.45) + i * 1.3));
+      s.setAttribute("height", h.toFixed(1)); s.setAttribute("y", (910 - h / 2).toFixed(1));
+      s.setAttribute("fill", mine || t < 5.6 ? C.live : C.frozen);
+    });
+  };
+} });
+
+// 2. The symptom
+scenes.push({ dur: 33.9, build(g) {
+  headline(g, "What it looks like");
+  const sub = sublines(g, 225, [
+    { s: "A normal call. Then one person leaves.", a: 0.3, b: 5.4 },
+    { s: "Everyone else's audio and video freeze, only for you.", a: 5.4, b: 8.6 },
+    { s: "Your own camera keeps going, so nobody else notices.", a: 8.6, b: 18 },
+    { s: "They stay frozen until you reload Discord.", a: 18, b: 22.5 },
+    { s: "Reloading rejoins the call and negotiates a fresh key.", a: 22.5, b: 35 },
+  ]);
+  const tiles = grid(g, 290);
+  return t => {
+    sub(t);
+    tiles.forEach((draw, i) => draw(t, i === 0 ? {} : i === 5 ? { goneAt: 2.9 } : { frozenAt: 5.4 }));
+  };
+} });
+
+// 3. Why a key change happens
+scenes.push({ dur: 37.6, build(g) {
+  headline(g, "Calls are encrypted with a key the group shares");
+  const sub = sublines(g, 225, [
+    { s: "Every member holds the same key. The server never sees it.", a: 0.3, b: 13.1 },
+    { s: "When someone leaves, the group gets a new key.", a: 13.1, b: 18.6 },
+    { s: "When someone joins, the group gets a new key too.", a: 18.6, b: 28.3 },
+    { s: "That way, whoever left can't keep listening.", a: 28.3, b: 33 },
+    { s: "Each key change is called a commit.", a: 33, b: 38 },
+  ]);
+  el("rect", { x: 760, y: 310, width: 400, height: 110, rx: 16, fill: C.panel, stroke: C.line, "stroke-width": 3 }, g);
+  txt(g, 960, 378, "Voice server", { size: 34, anchor: "middle", weight: 600 });
+  const LEAVE = 13.6, JOIN = 19.4, WAVE1 = 16, WAVE2 = 23;
+  const m = NAMES.map((n, i) => {
+    const x = 235 + i * 290, grp = el("g", {}, g);
+    el("line", { x1: 960, y1: 420, x2: x, y2: 600, stroke: C.line, "stroke-width": 3 }, grp);
+    const dot = el("circle", { r: 13, fill: C.key }, grp);
+    const ring = el("circle", { cx: x, cy: 680, r: 78, fill: C.panel, "stroke-width": 4 }, grp);
+    const name = txt(grp, x, 692, n, { size: 34, anchor: "middle" });
+    const badge = el("rect", { x: x - 92, y: 800, width: 184, height: 62, rx: 31 }, grp);
+    const label = txt(grp, x, 842, "", { size: 30, anchor: "middle", weight: 600, fill: C.bg });
+    return { x, grp, dot, ring, name, badge, label };
+  });
+  return t => {
+    sub(t);
+    m.forEach((o, i) => {
+      const last = i === 5, a1 = WAVE1 + i * 0.28, a2 = WAVE2 + i * 0.28;
+      const away = last && t >= LEAVE && t < JOIN;
+      // a key travels from the server to each member in two waves
+      const wave = t < a1 + 0.2 ? a1 : a2, p = ramp(t, wave - 1.2, 1.2);
+      o.dot.setAttribute("cx", lerp(960, o.x, p)); o.dot.setAttribute("cy", lerp(420, 600, p));
+      op(o.dot, last && wave === a1 ? 0 : span(t, wave - 1.2, wave + 0.1, 0.1));
+      const key = t >= a2 ? 50 : t >= a1 && !last ? 49 : 48;
+      const stale = last && t >= LEAVE && t < a2;
+      o.label.textContent = stale && t >= JOIN ? "no key yet" : "key " + key;
+      o.badge.setAttribute("fill", stale ? C.frozen : key === 48 ? C.live : C.key);
+      o.name.textContent = last && t >= JOIN - 0.3 ? "Fay" : NAMES[i];
+      o.ring.setAttribute("stroke", away ? C.frozen : C.live);
+      op(o.grp, last ? lerp(1, 0.25, ramp(t, LEAVE, 0.6) - ramp(t, JOIN, 0.6)) : 1);
+    });
+  };
+} });
+
+// 4. The bug
+scenes.push({ dur: 43.9, build(g) {
+  headline(g, "On the web client, one commit can crash the module");
+  const sub = sublines(g, 225, [
+    { s: "The commit goes into the encryption module.", a: 0.3, b: 5 },
+    { s: "A bug in the MLS library throws an error.", a: 5, b: 9.8, fill: C.fault },
+    { s: "The web build has no way to catch errors, so the whole module aborts.", a: 9.8, b: 18.5 },
+    { s: "Discord's client never learns the commit failed, so it never asks to be let back in.", a: 18.5, b: 45 },
+  ]);
+  const f = flow(g);
+  const log1 = txt(g, 120, 850, "RuntimeError: Aborted(undefined)", { size: 34, cls: "mono", fill: C.fault });
+  const log2 = txt(g, 120, 910, "Transition ID 184 not found, ignoring.", { size: 34, cls: "mono", fill: C.dim });
+  const logCap = txt(g, 120, 970, "From the browser console during a real freeze", { size: 26, fill: C.dim });
+  const k1 = txt(g, 1040, 800, "Everyone else", { size: 34, fill: C.dim });
+  const k2 = txt(g, 1040, 870, "You", { size: 34, fill: C.dim });
+  const b1 = el("rect", { x: 1330, y: 758, width: 184, height: 62, rx: 31, fill: C.key }, g);
+  const b1t = txt(g, 1422, 800, "key 49", { size: 30, anchor: "middle", weight: 600, fill: C.bg });
+  const b2 = el("rect", { x: 1330, y: 828, width: 184, height: 62, rx: 31, fill: C.frozen }, g);
+  const b2t = txt(g, 1422, 870, "key 48", { size: 30, anchor: "middle", weight: 600, fill: C.bg });
+  const k3 = txt(g, 1040, 960, "Nothing they send can be decrypted.", { size: 34, fill: C.fault, weight: 600 });
+  return t => {
+    sub(t); f.movePacket(t, 1.5, 3, 5, 9.5);
+    f.dave.setAttribute("stroke", t >= 16 ? C.fault : C.line);
+    f.dave.setAttribute("fill", t >= 16 ? "#3A2A3F" : C.panel);
+    const a = ramp(t, 19);
+    [f.back, f.backHead, f.backLabel, f.backState].forEach(e => op(e, a));
+    f.back.setAttribute("stroke", C.frozen); f.back.setAttribute("stroke-dasharray", "14 14");
+    f.backHead.setAttribute("fill", C.frozen); f.backLabel.setAttribute("fill", C.dim);
+    f.backState.textContent = "never sent"; f.backState.setAttribute("fill", C.fault);
+    op(log1, ramp(t, 16.5)); op(log2, ramp(t, 23)); op(logCap, ramp(t, 16.5));
+    [k1, b1, b1t].forEach(e => op(e, ramp(t, 32.5)));
+    [k2, b2, b2t].forEach(e => op(e, ramp(t, 35.5)));
+    op(k3, ramp(t, 39.2));
+  };
+} });
+
+// 5. How often
+scenes.push({ dur: 7.2, build(g) {
+  headline(g, "It is rare, and it has a pattern");
+  const sub = sublines(g, 225, [
+    { s: "Counted from two recorded calls where it happened.", a: 0.3, b: 11 },
+  ]);
+  const left = el("g", {}, g), right = el("g", {}, g);
+  txt(left, 120, 350, "First change after you join a call", { size: 40, weight: 600 });
+  for (let i = 0; i < 12; i++) el("circle", { cx: 160 + (i % 6) * 110, cy: 450 + Math.floor(i / 6) * 110, r: 40, fill: i === 3 || i === 10 ? C.fault : C.live }, left);
+  txt(left, 120, 700, "2 of 12 crashed", { size: 76, cls: "display", fill: C.fault });
+  txt(left, 120, 760, "Both were someone leaving.", { size: 34, fill: C.dim });
+  txt(right, 1000, 350, "Every change after that", { size: 40, weight: 600 });
+  for (let i = 0; i < 286; i++) el("circle", { cx: 1012 + (i % 26) * 31, cy: 395 + Math.floor(i / 26) * 21, r: 8, fill: C.live }, right);
+  txt(right, 1000, 700, "286 of 286 fine", { size: 76, cls: "display", fill: C.live });
+  const foot1 = txt(g, 120, 900, "Cause: a known bug in the MLS library, cisco/mlspp#473.", { size: 36 });
+  const foot2 = txt(g, 120, 955, "Reported to Discord as discord/libdave#21. Neither is fixed yet.", { size: 36 });
+  return t => { sub(t); op(left, ramp(t, 0.4)); op(right, ramp(t, 1.4)); op(foot1, ramp(t, 3.2)); op(foot2, ramp(t, 3.9)); };
+} });
+
+// 6. The fix
+scenes.push({ dur: 46.9, build(g) {
+  headline(g, "DaveRecovery catches the crash and reports it");
+  const sub = sublines(g, 225, [
+    { s: "The plugin wraps every call into the encryption module.", a: 0.3, b: 12 },
+    { s: "Same commit, same crash. This time something is there to catch it.", a: 12, b: 22 },
+    { s: "It tells Discord the commit failed, and Discord's own recovery takes over.", a: 22, b: 48 },
+  ]);
+  const f = flow(g);
+  const guard = el("rect", { x: 1010, y: 300, width: 820, height: 260, rx: 26, fill: "none", stroke: C.live, "stroke-width": 6 }, g);
+  const guardLabel = txt(g, 1830, 285, "DaveRecovery", { size: 34, anchor: "end", fill: C.live, weight: 600 });
+  const steps = ["Server hears it failed", "Fresh session starts", "New invitation arrives", "Back in sync"].map((s, i) => {
+    const grp = el("g", {}, g), x = 120 + i * 425;
+    el("rect", { x, y: 800, width: 395, height: 96, rx: 16, fill: C.panel, stroke: i === 3 ? C.live : C.line, "stroke-width": 3 }, grp);
+    txt(grp, x + 24, 859, (i + 1) + ". " + s, { size: 32, weight: i === 3 ? 600 : 400, fill: i === 3 ? C.live : C.text });
+    return grp;
+  });
+  return t => {
+    sub(t); f.movePacket(t, 12, 5, 17.5, 21);
+    const caught = t >= 21.5;
+    guard.setAttribute("stroke-width", lerp(6, 14, span(t, 21.5, 23.5, 0.4)));
+    op(guard, ramp(t, 7.5)); op(guardLabel, ramp(t, 7.5));
+    guardLabel.textContent = caught ? "DaveRecovery: caught" : "DaveRecovery";
+    const a = ramp(t, 24);
+    [f.back, f.backHead, f.backLabel, f.backState].forEach(e => op(e, a));
+    f.back.setAttribute("stroke", C.live); f.back.removeAttribute("stroke-dasharray");
+    f.backHead.setAttribute("fill", C.live); f.backLabel.setAttribute("fill", C.text);
+    f.backState.textContent = "sent"; f.backState.setAttribute("fill", C.live);
+    steps.forEach((s, i) => op(s, ramp(t, [27, 38.3, 40.2, 43][i])));
+  };
+} });
+
+// 7. The result
+scenes.push({ dur: 12.8, build(g) {
+  headline(g, "With the plugin: a blip, not a freeze");
+  const sub = sublines(g, 225, [
+    { s: "A forced crash in a live call, not one caught in the wild.", a: 0.3, b: 8 },
+    { s: "Decryption was back in 206 ms.", a: 8, b: 14, fill: C.live },
+  ]);
+  const tiles = grid(g, 290);
+  const note = (y, title, body, col) => {
+    const grp = el("g", {}, g);
+    el("rect", { x: 1290, y, width: 510, height: 110, rx: 14, fill: "#0E1A29", stroke: col, "stroke-width": 3 }, grp);
+    txt(grp, 1314, y + 46, title, { size: 28, weight: 600 });
+    txt(grp, 1314, y + 86, body, { size: 26, fill: C.dim });
+    return grp;
+  };
+  const n1 = note(40, "DAVE Decryption Discrepancy Detected", "Remediating…", C.key);
+  const n2 = note(160, "DAVE Decryption Restored", "Restored in 0.2 s", C.live);
+  return t => {
+    sub(t);
+    tiles.forEach((draw, i) => draw(t, i === 0 ? {} : i === 5 ? { goneAt: 2 } : { frozenAt: 2.8, thawAt: 3.5 }));
+    op(n1, span(t, 3, 12.3)); op(n2, span(t, 3.7, 12.3));
+  };
+} });
+
+// 8. End card
+scenes.push({ dur: 7.55, build(g) {
+  const a = txt(g, 120, 400, "DaveRecovery", { size: 190, cls: "display" });
+  const b = txt(g, 120, 500, "A Vencord userplugin, tested on Vesktop.", { size: 46 });
+  const c = txt(g, 120, 620, "If the quick recovery fails, it reloads the page and rejoins the call for you.", { size: 38, fill: C.dim });
+  const d = txt(g, 120, 760, "Source and write-up: link in the description.", { size: 46, fill: C.live, weight: 600 });
+  const e = txt(g, 120, 880, "Upstream bug reports: discord/libdave#21 and cisco/mlspp#473", { size: 34, fill: C.dim });
+  return t => { op(a, ramp(t, 0.3)); op(b, ramp(t, 0.8)); op(c, ramp(t, 2.6)); op(d, ramp(t, 4.6)); op(e, ramp(t, 5.2)); };
+} });
+
+let start = 0;
+for (const s of scenes) {
+  s.g = el("g", {});
+  s.update = s.build(s.g);
+  s.start = start; start += s.dur;
+}
+const DURATION = start;
+function render(t) {
+  for (const s of scenes) {
+    const lt = t - s.start, on = lt >= 0 && lt < s.dur;
+    s.g.setAttribute("display", on ? "inline" : "none");
+    if (!on) continue;
+    op(s.g, Math.min(ramp(lt, 0, 0.35), 1 - ramp(lt, s.dur - 0.35, 0.35)));
+    s.update(lt);
+  }
+}
+render(0);
+if (location.hash === "#play") {
+  const t0 = performance.now();
+  (function loop() { render(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); })();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+# Rendered output and recordings stay out of the repo; the video is on YouTube.
+*.mp4
+*.wav
+stills/
+.chrome-profile/
