@@ -1,0 +1,7 @@
+[Unit]
+Description=Rebuild Vencord with the DaveRecovery plugin
+
+[Service]
+Type=oneshot
+TimeoutStartSec=45min
+ExecStart=%h/.local/lib/dave-recovery/rebuild.sh
