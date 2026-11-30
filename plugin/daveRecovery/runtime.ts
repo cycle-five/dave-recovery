@@ -2,6 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { showNotification } from "@api/Notifications";
 import { findByPropsLazy } from "@webpack";
 import { patches } from "@webpack/patcher";
+import { localStorage } from "@utils/localStorage";
 import { SelectedChannelStore } from "@webpack/common";
 
 import { isLibdaveAbortEvent } from "./core/classify.ts";
@@ -16,6 +17,9 @@ import { HISTORY_KEY } from "./ui/HistoryList.tsx";
 import { closeStage, showStage } from "./ui/StageModal.tsx";
 
 const { selectVoiceChannel } = findByPropsLazy("selectVoiceChannel", "selectChannel");
+
+/** Discord deletes window.sessionStorage once it boots, so take the handle while this module is evaluated (before Discord runs). */
+const store: Storage = window.sessionStorage ?? localStorage;
 
 const PENDING_KEY = "DaveRecovery.pendingReload";
 const LAST_RELOAD_KEY = "DaveRecovery.lastAutoReloadAt";
@@ -76,7 +80,7 @@ function appendHistory(i: Incident) {
 }
 
 function readLastReload(): number | null {
-    const n = Number(sessionStorage.getItem(LAST_RELOAD_KEY));
+    const n = Number(store.getItem(LAST_RELOAD_KEY));
     return Number.isFinite(n) && n > 0 ? n : null;
 }
 
@@ -104,16 +108,16 @@ function startReload(incident: Incident, reason: EscalationReason) {
         return;
     }
     appendHistory(incident);
-    const prevLast = sessionStorage.getItem(LAST_RELOAD_KEY);
-    sessionStorage.setItem(LAST_RELOAD_KEY, String(now));
+    const prevLast = store.getItem(LAST_RELOAD_KEY);
+    store.setItem(LAST_RELOAD_KEY, String(now));
     reloadScheduled = true;
     log(`[DaveRecovery] reloading (reason=${reason})`);
     later(() => {
         const voiceChannelId = SelectedChannelStore.getVoiceChannelId() ?? null;
         if (voiceChannelId === null) {
             reloadScheduled = false;
-            if (prevLast === null) sessionStorage.removeItem(LAST_RELOAD_KEY);
-            else sessionStorage.setItem(LAST_RELOAD_KEY, prevLast);
+            if (prevLast === null) store.removeItem(LAST_RELOAD_KEY);
+            else store.setItem(LAST_RELOAD_KEY, prevLast);
             skipReload(incident, reason);
             return;
         }
@@ -121,7 +125,7 @@ function startReload(incident: Incident, reason: EscalationReason) {
             v: 1, site: incident.site, transitionId: incident.transitionId, reason,
             voiceChannelId, startedAt: Date.now(),
         };
-        sessionStorage.setItem(PENDING_KEY, encodeReloadRecord(record));
+        store.setItem(PENDING_KEY, encodeReloadRecord(record));
         location.reload();
     }, RELOAD_DELAY_MS);
     ui(() => showStage(1));
@@ -216,8 +220,8 @@ export function startRuntime(config: RuntimeConfig) {
     window.addEventListener("error", errorListener);
     window.addEventListener("unhandledrejection", rejectionListener);
 
-    const raw = sessionStorage.getItem(PENDING_KEY);
-    sessionStorage.removeItem(PENDING_KEY);
+    const raw = store.getItem(PENDING_KEY);
+    store.removeItem(PENDING_KEY);
     const rec = decodeReloadRecord(raw, Date.now());
     if (rec) {
         postReload = rec;
