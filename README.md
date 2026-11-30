@@ -5,11 +5,25 @@ libdave (DAVE E2EE) WASM aborts without restarting Vesktop. It is built into a
 local Vencord checkout nightly and loaded by Vesktop from a symlink.
 Design: [docs/superpowers/specs/2026-11-03-dave-recovery-design.md](docs/superpowers/specs/2026-11-03-dave-recovery-design.md).
 
+## Status
+
+Version 0.1.0. Built for one machine (Linux, Vesktop) and published as-is.
+
+- The quick, in-place recovery has passed a live test with a forced crash (`armFault("commit")`): decryption was back in 206 ms. It has not yet caught a crash that happened on its own.
+- The welcome path, the reload-and-rejoin fallback and the reload cooldown have unit tests but have not been tested live.
+- The patches match Discord's web client as of 2026-11-30. Discord can change that code at any time; `patchStatus()` then stops returning `"applied"` and only the reload fallback remains.
+
+The bug is reported upstream as [discord/libdave#21](https://github.com/discord/libdave/issues/21); the underlying library fix is [cisco/mlspp#473](https://github.com/cisco/mlspp/pull/473).
+
+## License
+
+GPL-3.0-or-later, the same as Vencord, whose APIs the plugin imports and into which it is compiled. See [LICENSE](LICENSE).
+
 ## Install
 
 1. Clone upstream Vencord to `~/projects/vencord` and run `corepack pnpm install --frozen-lockfile` there (run pnpm as `COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm ...`).
 2. Run the first build: `scripts/rebuild.sh`. The plugin is exported from the committed `master` of `~/projects/dave-recovery` (`REPO` and `PLUGIN_REF` override), never from the working tree. It creates `~/.local/share/vesktop-vencord/builds/<UTC>-<vencord sha>-<plugin tree hash>` and the `current` symlink. On failure it prints and notifies `Vencord rebuild failed: <step>` and leaves `current` alone.
-3. Quit Vesktop. In `~/.config/vesktop/state.json` set `vencordDir` to `/home/lothrop/.local/share/vesktop-vencord/current` (or use Settings > Vencord Location). Vesktop rewrites that file on exit, so edit it only while it is not running.
+3. Quit Vesktop. In `~/.config/vesktop/state.json` set `vencordDir` to the absolute path of `~/.local/share/vesktop-vencord/current`, for example `/home/you/.local/share/vesktop-vencord/current`; `~` is not expanded there (or use Settings > Vencord Location). Vesktop rewrites that file on exit, so edit it only while it is not running.
 4. In `~/.config/vesktop/settings/settings.json` turn `autoUpdate` and `autoUpdateNotification` off. The in-app updater cannot work on a build copy; the timer is the updater.
 5. Install and enable the timer. `scripts/install.sh` copies `rebuild.sh` from the committed `master` to `~/.local/lib/dave-recovery/rebuild.sh` (the unit runs that copy) and links the units; it does not enable the timer:
    ```
