@@ -11,7 +11,7 @@ Design: [docs/superpowers/specs/2026-11-03-dave-recovery-design.md](docs/superpo
 
 Version 0.1.0. Built for one machine (Linux, Vesktop) and published as-is.
 
-- The quick, in-place recovery has passed a live test with a forced crash (`armFault("commit")`): decryption was back in 206 ms. It has not yet caught a crash that happened on its own.
+- The quick, in-place recovery works on real crashes. On 2026-12-01 it caught two that happened on their own, five minutes apart, and restored decryption in 576 ms and 450 ms; the call carried on both times. A forced crash (`armFault("commit")`) on 2026-11-30 recovered in 206 ms.
 - The welcome path, the reload-and-rejoin fallback and the reload cooldown have unit tests but have not been tested live.
 - The patches match Discord's web client as of 2026-11-30. Discord can change that code at any time; `patchStatus()` then stops returning `"applied"` and only the reload fallback remains.
 
