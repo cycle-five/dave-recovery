@@ -24,7 +24,7 @@ const settings = definePluginSettings({
     inPlaceLimit: {
         type: OptionType.NUMBER,
         description: "In-place recoveries allowed per page load before reloading",
-        default: 3,
+        default: 6,
         isValid: (v: number) => (Number.isInteger(v) && v >= 1 && v <= 10) || "Enter a whole number from 1 to 10",
     },
     history: {

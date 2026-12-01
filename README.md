@@ -9,7 +9,7 @@ Design: [docs/superpowers/specs/2026-11-03-dave-recovery-design.md](docs/superpo
 
 ## Status
 
-Version 0.1.0. Built for one machine (Linux, Vesktop) and published as-is.
+Version 0.1.1. Built for one machine (Linux, Vesktop) and published as-is.
 
 - The quick, in-place recovery works on real crashes. On 2026-12-01 it caught two that happened on their own, five minutes apart, and restored decryption in 576 ms and 450 ms; the call carried on both times. A forced crash (`armFault("commit")`) on 2026-11-30 recovered in 206 ms.
 - The welcome path, the reload-and-rejoin fallback and the reload cooldown have unit tests but have not been tested live.
@@ -58,9 +58,9 @@ ready to be disconnected. The arm is single-shot, not persisted, and expires aft
 
 Plugin settings in Vesktop:
 
-- In-place presentation: `notification` (default), `modal` or `silent`.
+- In-place presentation: `notification` (default), `modal` or `silent`. A notification is a single one, sent after the recovery: "Detected and recovered in 0.45 s".
 - Restore timeout: whole seconds, 5 to 120, to wait before escalating to a reload (default 15). Read once at plugin start.
-- In-place limit: whole number, 1 to 10, of recoveries per page load before reloading (default 3). Read once at plugin start.
+- In-place limit: whole number, 1 to 10, of recoveries per page load before reloading (default 6). Read once at plugin start.
 - History: a read-only list of recent incidents.
 
 ## Escape hatch

@@ -131,16 +131,20 @@ function startReload(incident: Incident, reason: EscalationReason) {
     ui(() => showStage(1));
 }
 
+// Notification mode says nothing at detection: an in-place recovery takes about half a
+// second, so a "detected" notice would only ever arrive alongside the result. If the
+// recovery does not come, the reload path shows its own modal.
 function presentDetected() {
-    const mode = cfg!.presentation();
-    if (mode === "notification") showNotification({ title: "DAVE Decryption Discrepancy Detected", body: "Remediating…" });
-    else if (mode === "modal") showStage(1);
+    if (cfg!.presentation() === "modal") showStage(1);
 }
 
 function presentRestored(i: Incident) {
     const mode = cfg!.presentation();
     if (mode === "notification") {
-        showNotification({ title: "DAVE Decryption Restored", body: `Restored in ${((i.ms ?? 0) / 1000).toFixed(1)} s` });
+        showNotification({
+            title: "DAVE decryption recovered",
+            body: `Detected and recovered in ${((i.ms ?? 0) / 1000).toFixed(2)} s`,
+        });
     } else if (mode === "modal") showStage(2);
 }
 

@@ -1,1 +1,1 @@
-{"name":"dave-recovery","version":"0.1.0","private":true,"license":"GPL-3.0-or-later","type":"module","scripts":{"test":"node --test \"tests/**/*.test.ts\" && bash tests/rebuild.test.sh"}}
+{"name":"dave-recovery","version":"0.1.1","private":true,"license":"GPL-3.0-or-later","type":"module","scripts":{"test":"node --test \"tests/**/*.test.ts\" && bash tests/rebuild.test.sh"}}
